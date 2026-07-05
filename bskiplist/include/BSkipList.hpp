@@ -87,7 +87,7 @@ private:
     uint32_t flip_coins(K k)
     {
         uint32_t result = 0;
-        size_t h = std::hash<K>{}(k);
+        size_t h = k;
         uint64_t flip = h % traits::p;
         while (flip == 0)
         {

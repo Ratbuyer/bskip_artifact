@@ -54,7 +54,7 @@ public:
   void unlock() { flag = false; }
 };
 
-template <int num_counters = 8> class partitioned_counter {
+template <int num_counters = 128> class partitioned_counter {
 
 #ifdef __cpp_lib_hardware_interference_size
   static constexpr std::size_t hardware_constructive_interference_size =
@@ -95,6 +95,11 @@ public:
   void add(int64_t count, uint8_t counter_id) {
     counter_id = counter_id % num_counters;
     local_counters[counter_id].counter += count;
+  }
+    
+  size_t heap_bytes() const 
+  {
+    return sizeof(local_counter) * num_counters;
   }
 
   ~partitioned_counter() { delete[] local_counters; }
@@ -161,9 +166,13 @@ public:
     return;
   }
 
+      size_t size() const {
+    return sizeof(*this) + readers.heap_bytes();
+  }
+
 private:
   std::atomic_flag writer{false};
-  partitioned_counter<48> readers{};
+  partitioned_counter<128> readers{};
 };
 
 class ReaderWriterLock2 {

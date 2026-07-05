@@ -35,6 +35,8 @@ using namespace std;
 using Key = uint64_t;
 using TID = uint64_t;
 
+uint64_t global_sum = 0;
+
 enum {
 	OP_INSERT,
 	OP_UPDATE,
@@ -45,15 +47,17 @@ enum {
 };
 
 struct ThreadArgs {
-	std::function<void(int, int)> func;
+	std::function<void(int, int, uint64_t&)> func;
 	int start;
 	int end;
+    uint64_t local;
 };
 
 void *threadFunction(void *arg) {
-	ThreadArgs *args = static_cast<ThreadArgs *>(arg);
-	args->func(args->start, args->end);
-	pthread_exit(NULL);
+    ThreadArgs *args = static_cast<ThreadArgs *>(arg);
+    args->local = 0;   // IMPORTANT
+    args->func(args->start, args->end, args->local);
+    pthread_exit(NULL);
 }
 
 template <typename F>
@@ -64,11 +68,11 @@ inline void parallel_for(int numThreads, size_t start, size_t end, F f) {
 
 	// Create the threads and start executing the lambda function
 	for (int i = 0; i < numThreads; i++) {
-		threadArgs[i].func = [&f](int arg1, int arg2) {
-			for (int k = arg1; k < arg2; k++) {
-				f(k);
-			}
-		};
+        threadArgs[i].func = [&f](int arg1, int arg2, uint64_t &local) {
+            for (int k = arg1; k < arg2; k++) {
+                f(k, local);
+            }
+        };
 
 		threadArgs[i].start = start + (i * per_thread);
 		if (i == numThreads - 1) {
@@ -89,6 +93,13 @@ inline void parallel_for(int numThreads, size_t start, size_t end, F f) {
 	for (int i = 0; i < numThreads; i++) {
 		pthread_join(threads[i], NULL);
 	}
+
+    uint64_t total = 0;
+    for (int i = 0; i < numThreads; i++) {
+        total += threadArgs[i].local;
+    }
+
+    global_sum += total;
 }
 
 double findMedian(vector<double> &vec) {
@@ -199,7 +210,6 @@ void ycsb_load_run_randint(std::string init_file, std::string txn_file,
 	int constexpr promotion_rate = static_cast<int>(p * p_scale);
 	using parallel_traits = BSkip_traits<true, p, promotion_rate, Key, TID>;
 
-
 #if LATENCY
 	constexpr int batch_size = 10;
 	ThreadSafeVector<uint64_t> load_latencies;
@@ -212,7 +222,7 @@ void ycsb_load_run_randint(std::string init_file, std::string txn_file,
 			auto starttime = get_usecs();
 
 			#if LATENCY
-			parallel_for(num_thread, 0, iterations / batch_size, [&](const uint64_t &i) {
+			parallel_for(num_thread, 0, iterations / batch_size, [&](const uint64_t &i, uint64_t &local) {
 				auto load_start = std::chrono::high_resolution_clock::now();
 				for (int j = 0; j < batch_size; j++) {
 					concurrent_map.insert({init_keys[i * 10 + j], init_keys[i * 10 + j]});
@@ -224,7 +234,7 @@ void ycsb_load_run_randint(std::string init_file, std::string txn_file,
 					batch_size);
 			});
 			#else
-			parallel_for(num_thread, 0, iterations, [&](const uint64_t &i) {
+			parallel_for(num_thread, 0, iterations, [&](const uint64_t &i, uint64_t &local) {
 				concurrent_map.insert({init_keys[i], init_keys[i]});
 			});
 			#endif
@@ -250,7 +260,7 @@ void ycsb_load_run_randint(std::string init_file, std::string txn_file,
 
 #if LATENCY
 			parallel_for(
-				num_thread, 0, iterations / batch_size, [&](const uint64_t &i) {
+				num_thread, 0, iterations / batch_size, [&](const uint64_t &i, uint64_t &local) {
 					// benchmark loops of 10
 					auto start = std::chrono::high_resolution_clock::now();
 
@@ -261,15 +271,16 @@ void ycsb_load_run_randint(std::string init_file, std::string txn_file,
 						if (ops[index] == OP_INSERT) {
 							concurrent_map.insert({keys[index], keys[index]});
 						} else if (ops[index] == OP_READ) {
-							concurrent_map.value(keys[index]);
+							local += std::get<0>(concurrent_map.value(keys[index]));
 						} else if (ops[index] == OP_SCAN) {
 							uint64_t sum = 0;
 							concurrent_map.map_range_length(
 								keys[index], ranges[index],
 								[&sum](auto key1, auto value) {
-									key1 += std::get<0>(value);
+									sum += key1;
 									sum += std::get<0>(value);
 								});
+                                local += sum;
 						}
 
 						else if (ops[index] == OP_SCAN_END) {
@@ -277,8 +288,8 @@ void ycsb_load_run_randint(std::string init_file, std::string txn_file,
 							concurrent_map.map_range(
 								keys[index], range_end[index],
 								[&sum](auto key1, auto value) {
-									key1 += std::get<0>(value);
-									std::get<0>(value);
+									sum += key1;
+									sum += std::get<0>(value);
 								});
 						} else if (ops[index] == OP_UPDATE) {
 							std::cout << "NOT SUPPORTED CMD!\n";
@@ -296,19 +307,25 @@ void ycsb_load_run_randint(std::string init_file, std::string txn_file,
 
 #else
 
-			parallel_for(num_thread, 0, iterations, [&](const uint64_t &i) {
+			parallel_for(num_thread, 0, iterations, [&](const uint64_t &i, uint64_t &local) {
 				if (ops[i] == OP_INSERT) {
 					concurrent_map.insert({keys[i], keys[i]});
                     // concurrent_map.delete_key(keys[i]);
 				} else if (ops[i] == OP_READ) {
-					concurrent_map.value(keys[i]);
+					local += get<0>(concurrent_map.value(keys[i]));
+                    // if (!concurrent_map.exists(keys[i])) {
+                    //     printf("here\n");
+                    // }
+                    // concurrent_map.delete_key(keys[i]);
 				} else if (ops[i] == OP_SCAN) {
 					uint64_t sum = 0;
 					concurrent_map.map_range_length(
 						keys[i], ranges[i], [&sum](auto key1, auto value) {
-							key1 += std::get<0>(value);
+							sum += key1;
 							sum += std::get<0>(value);
 						});
+                        // printf("start %lu length %lu sum: %lu\n", keys[i], ranges[i], sum);
+                        local += sum;
 				} else if (ops[i] == OP_SCAN_END) {
 					uint64_t sum = 0;
 					concurrent_map.map_range(keys[i], range_end[i],
@@ -339,6 +356,7 @@ void ycsb_load_run_randint(std::string init_file, std::string txn_file,
 #if STATS
 			concurrent_map.get_size_stats();
 #endif
+                // concurrent_map.count_all();
 		}
 	}
 #if LATENCY
@@ -350,6 +368,8 @@ void ycsb_load_run_randint(std::string init_file, std::string txn_file,
 #endif
 	printf("\tMedian Load throughput: %f ,ops/us\n", findMedian(load_tpts));
 	printf("\tMedian Run throughput: %f ,ops/us\n", findMedian(run_tpts));
+
+    printf("sum %lu\n", global_sum);
 
 	printf("\n\n");
 }

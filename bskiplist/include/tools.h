@@ -90,8 +90,7 @@ template <typename T> class ThreadSafeVector {
 		// Calculate the index for the percentile
 		size_t index =
 			static_cast<size_t>((percentile / 100.0) * (sortedData.size() - 1));
-		std::cout << "Percentile " << percentile << ": " << sortedData[index]
-				  << std::endl;
+		std::cout << sortedData[index] << "\t";
 	}
 
 	void print_percentiles() {
